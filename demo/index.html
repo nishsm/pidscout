@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIDScout · P&amp;ID symbol takeoff</title>
+<meta name="claude:search" content="A working demo that detects valves, instruments and piping components on a piping and instrumentation diagram (P&amp;ID) and counts them into a parts takeoff. A YOLO object detector runs in the browser, draws red markup boxes on the drawing, and fills a quantity table grouped by category. Similar to an estimator's symbol takeoff or bill of materials tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a precise working tool for estimators, plain and confident.
+   IDEA: an estimator's red-pencil markup over a drawing sheet, with a title-block style panel.
+   PICTURE: the P&ID itself, every detected symbol boxed in red pencil.
+   COLOUR and TYPE: drafting paper, graphite ink, one red-pencil accent; Barlow Condensed titles, IBM Plex Sans text.
+   LAYOUT: title and controls on top, drawing left, takeoff sheet right; stacked under 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#f6f5f1,#14171b);--sheet:light-dark(#ffffff,#1c2026);--ink:light-dark(#1b1f24,#e9e7e2);--mute:light-dark(#5d646d,#a3a9b1);--rule:light-dark(#d9d6cf,#2f353d);--red:light-dark(#cf2a2a,#ff6257);--redsoft:light-dark(#fbe9e7,#3a1f1f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip;font-variant-numeric:tabular-nums}
+h1,h2,h3{font-family:"Barlow Condensed","Arial Narrow",sans-serif;line-height:1.05;margin:0;text-wrap:balance}
+a{color:var(--red)}
+.band{padding:clamp(20px,3.5vw,48px) max(4vw,16px);max-width:1320px;margin:0 auto}
+button,select,input{font:inherit;font-size:16px}
+button{min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid var(--ink);background:var(--sheet);color:var(--ink);cursor:pointer}
+button.primary{background:var(--red);border-color:var(--red);color:#fff;font-weight:600}
+button:disabled{opacity:.5;cursor:progress}
+button:focus-visible,select:focus-visible,input:focus-visible,label.up:focus-within{outline:3px solid var(--red);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px 32px;align-items:end;padding-bottom:12px}
+.top h1{font-size:clamp(32px,4.4vw,50px);font-weight:700}
+.top p{margin:10px 0 0;color:var(--mute);max-width:64ch}
+.top .brand{margin:0 0 6px;font:700 20px/1 "Barlow Condensed",sans-serif;color:var(--red);letter-spacing:.01em}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px max(4vw,16px);max-width:1320px;margin:0 auto;border-block:1px solid var(--rule)}
+.ctl select{min-height:44px;border-radius:8px;border:1.5px solid var(--rule);background:var(--sheet);color:var(--ink);padding:0 10px}
+label.up{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px dashed var(--mute);cursor:pointer}
+label.up input{position:absolute;opacity:0;width:1px;height:1px}
+.conf{display:inline-flex;align-items:center;gap:8px;color:var(--mute);font-size:14px}
+.conf input{width:120px;accent-color:var(--red)}
+.status{margin-left:auto;font-size:14px;color:var(--mute)}
+@media(max-width:700px){.top{grid-template-columns:1fr}.status{margin-left:0;width:100%}}
+</style>
+<header class="band top">
+  <div>
+    <p class="brand">PIDScout</p>
+    <h1>Count every valve on a P&amp;ID in seconds</h1>
+    <p>A YOLO symbol detector marks up a piping and instrumentation diagram and turns it into a parts takeoff: 32 symbol types across valves, safety devices, piping components and instruments. The model runs in your browser; nothing is uploaded.</p>
+  </div>
+</header>
+<div class="ctl" role="toolbar" aria-label="Drawing controls">
+  <select id="pick" aria-label="Sample drawing"></select>
+  <label class="up" id="upl">Upload a drawing<input type="file" id="file" accept="image/png,image/jpeg"></label>
+  <span class="conf"><label for="cf">Confidence</label><input type="range" id="cf" min="0.15" max="0.9" step="0.05" value="0.5"><output id="cfv">0.50</output></span>
+  <button class="primary" id="run">Run detector</button>
+  <span class="status" id="status" aria-live="polite">Showing saved results for sample 1. Press Run to detect live.</span>
+</div>
+
+<style>
+.work{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(300px,1fr);gap:24px;padding-top:24px}
+.drawing{background:var(--sheet);border:1px solid var(--rule);border-radius:6px;overflow:hidden;position:relative}
+.drawing canvas{display:block;width:100%;height:auto;cursor:zoom-in}
+.drawing.zoom{overflow:auto;max-height:78vh}
+.drawing.zoom canvas{width:250%;max-width:none;cursor:zoom-out}
+.cap{font-size:13px;color:var(--mute);margin:8px 2px 0}
+.sheet{background:var(--sheet);border:1.5px solid var(--ink);border-radius:4px;align-self:start}
+.sheet .hd{display:grid;grid-template-columns:1fr auto;border-bottom:1.5px solid var(--ink)}
+.sheet .hd div{padding:12px 14px}.sheet .hd div+div{border-left:1.5px solid var(--ink);text-align:right}
+.sheet .hd b{display:block;font:700 34px/1 "Barlow Condensed",sans-serif;color:var(--red)}
+.sheet .hd span{font-size:13px;color:var(--mute)}
+.sheet h2{font-size:22px}
+.cat{padding:10px 14px 4px;font:600 15px "Barlow Condensed",sans-serif;letter-spacing:.02em;border-top:1px solid var(--rule)}
+.cat:first-of-type{border-top:0}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td{padding:5px 14px;border-bottom:1px solid var(--rule)}
+td.q{text-align:right;width:4em;font-weight:600}
+tr.lo td:first-child::after{content:" check";color:var(--red);font-size:12px;margin-left:6px}
+tr.hl td{background:var(--redsoft)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px;border-top:1.5px solid var(--ink)}
+.note{padding:0 14px 14px;font-size:15px;white-space:pre-wrap}
+.note:empty{display:none}
+.empty{padding:16px 14px;color:var(--mute)}
+@media(max-width:900px){.work{grid-template-columns:1fr}}
+</style>
+<main class="band work">
+  <section>
+    <div class="drawing" id="dw"><canvas id="cv" width="2389" height="1520" aria-label="Drawing with detected symbols outlined in red"></canvas></div>
+    <p class="cap">Click the drawing to zoom. Red boxes are detections; hover a row in the takeoff to highlight that symbol type. Samples are held-out synthetic drawings from the Digitize-PID dataset, not seen in training.</p>
+  </section>
+  <aside class="sheet" aria-label="Takeoff">
+    <div class="hd"><div><h2>Symbol takeoff</h2><span id="src">Sample 1</span></div><div><b id="tot">0</b><span>symbols</span></div></div>
+    <div id="tbl"><p class="empty">Loading…</p></div>
+    <div class="acts"><button id="csv">Copy as CSV</button><button id="ask" hidden>Write takeoff note with Claude</button></div>
+    <div class="note" id="note"></div>
+  </aside>
+</main>
+
+<style>
+.how{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:18px;padding:0;list-style:none}
+.how li{border-top:3px solid var(--ink);padding-top:10px;font-size:15px}
+.how li b{display:block;font:600 19px "Barlow Condensed",sans-serif}
+.figs{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:24px}
+.figs div b{display:block;font:700 36px/1 "Barlow Condensed",sans-serif}
+.figs div span{font-size:13px;color:var(--mute)}
+.foot{color:var(--mute);font-size:14px;border-top:1px solid var(--rule);margin-top:28px;padding-top:16px}
+@media(max-width:800px){.how{grid-template-columns:1fr 1fr}}
+@media(max-width:480px){.how{grid-template-columns:1fr}}
+</style>
+<section class="band" aria-labelledby="hw">
+  <h2 id="hw" style="font-size:32px">How it works</h2>
+  <ol class="how">
+    <li><b>Downscale</b>Big drawings are resized so symbols are about 25 px, the size the model was trained on.</li>
+    <li><b>Tile</b>The sheet is cut into overlapping 640 px tiles so small symbols survive.</li>
+    <li><b>Detect</b>A fine-tuned YOLO11n model (TensorFlow.js, WebGL) finds and classifies symbols in each tile.</li>
+    <li><b>Merge</b>Tile detections map back to the sheet and class-wise NMS removes duplicates at tile edges.</li>
+    <li><b>Take off</b>Counts are grouped into a parts list; low-confidence items are flagged for a human check.</li>
+  </ol>
+  <div class="figs" id="figs"></div>
+  <p class="foot">Built by <a href="https://www.linkedin.com/in/nishanthsm01/">Nishanth Madthila</a>. Code, training script and a FastAPI + Docker service: <a href="https://github.com/nishsm/pidscout">github.com/nishsm/pidscout</a>. Data: Digitize-PID synthetic P&amp;IDs (Paliwal et al., 2021, <a href="https://arxiv.org/abs/2109.03794">arXiv:2109.03794</a>). Real-world drawings vary in symbol style; this model has only seen the synthetic set.</p>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script>
+{
+const NAMES=["Gate_Valve","Globe_Valve","Ball_Valve","Plug_Valve","Butterfly_Valve","Needle_Valve","Orifice","Check_Valve","3-Way_Valve","Angle_Valve","Diaphragm_Valve","Double_Block_Valve","Flame_Arrestor","Control_Valve","Butterfly_Valve_Alt","Blind_Flange","Safety_Valve","Relief_Valve","Pressure_Relief_Valve","Reducer","Strainer","Spectacle_Blind","Spacer","Silencer","Closed_Valve","Indicator_General","Rotameter","Solenoid_Valve","Differential_Indicator","Static_Mixer","Position_Switch","Controller"];
+const CAT={Valves:["Gate_Valve","Globe_Valve","Ball_Valve","Plug_Valve","Butterfly_Valve","Butterfly_Valve_Alt","Needle_Valve","Check_Valve","3-Way_Valve","Angle_Valve","Diaphragm_Valve","Double_Block_Valve","Control_Valve","Solenoid_Valve","Closed_Valve"],"Safety devices":["Safety_Valve","Relief_Valve","Pressure_Relief_Valve","Flame_Arrestor"],"Piping components":["Orifice","Blind_Flange","Reducer","Strainer","Spectacle_Blind","Spacer","Silencer","Static_Mixer"],Instruments:["Indicator_General","Rotameter","Differential_Indicator","Position_Switch","Controller"]};
+const LABEL=n=>({"3-Way_Valve":"Three-way valve","Butterfly_Valve_Alt":"Butterfly valve (alt. symbol)","Closed_Valve":"Valve, normally closed","Indicator_General":"General indicator","Orifice":"Orifice plate"}[n]||n.replace(/_/g," ").toLowerCase().replace(/^./,c=>c.toUpperCase()));
+const REF_W=2389,TILE=640,STRIDE=576;
+const $=id=>document.getElementById(id);
+const cv=$("cv"),ctx=cv.getContext("2d");
+let saved=null,img=null,dets=[],srcName="Sample 1",hl=null,model=null,busy=false;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const status=t=>{$("status").textContent=t};
+const conf=()=>parseFloat($("cf").value);
+
+function loadImage(url){return new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=url})}
+
+function draw(){
+  if(!img)return;
+  cv.width=img.naturalWidth;cv.height=img.naturalHeight;
+  ctx.drawImage(img,0,0);
+  const red=getComputedStyle(document.documentElement).getPropertyValue("--red").trim()||"#cf2a2a";
+  const lw=Math.max(2,cv.width/900);
+  for(const d of dets){
+    if(d.c<conf())continue;
+    const on=hl===null||hl===d.n;
+    ctx.globalAlpha=on?1:.18;ctx.lineWidth=hl===d.n?lw*1.8:lw;ctx.strokeStyle="#d42a2a";
+    const [x1,y1,x2,y2]=d.b;ctx.strokeRect(x1-2,y1-2,x2-x1+4,y2-y1+4);
+  }
+  ctx.globalAlpha=1;
+}
+
+function table(){
+  const ds=dets.filter(d=>d.c>=conf());
+  $("tot").textContent=ds.length;$("src").textContent=srcName;
+  const by={};for(const d of ds){(by[d.n]??={q:0,lo:0}).q++;if(d.c<.7)by[d.n].lo++}
+  let h="";
+  for(const [cat,list] of Object.entries(CAT)){
+    const rows=list.filter(n=>by[n]).sort((a,b)=>by[b].q-by[a].q);
+    if(!rows.length)continue;
+    h+=`<div class="cat">${esc(cat)}</div><table><tbody>`+rows.map(n=>`<tr data-n="${esc(n)}" class="${by[n].lo*2>by[n].q?"lo":""}"><td>${esc(LABEL(n))}</td><td class="q">${by[n].q}</td></tr>`).join("")+"</tbody></table>";
+  }
+  $("tbl").innerHTML=h||'<p class="empty">No symbols above this confidence.</p>';
+  draw();
+}
+$("tbl").addEventListener("mouseover",e=>{const r=e.target.closest("tr");const n=r?r.dataset.n:null;if(n!==hl){hl=n;for(const t of $("tbl").querySelectorAll("tr"))t.classList.toggle("hl",t.dataset.n===n);draw()}});
+$("tbl").addEventListener("mouseleave",()=>{hl=null;for(const t of $("tbl").querySelectorAll("tr"))t.classList.remove("hl");draw()});
+$("dw").addEventListener("click",()=>$("dw").classList.toggle("zoom"));
+$("cf").addEventListener("input",()=>{$("cfv").textContent=conf().toFixed(2);table()});
+
+async function showSample(i){
+  const s=saved.samples[i];srcName=`Sample ${i+1}`;$("note").textContent="";
+  img=await loadImage(s.file);dets=s.dets.map(([k,c,x1,y1,x2,y2])=>({n:NAMES[k],c,b:[x1,y1,x2,y2]}));
+  status(`Showing saved results for sample ${i+1}. Press Run to detect live.`);table();
+}
+
+async function getModel(){
+  if(model)return model;
+  if(!window.tf)throw new Error("TensorFlow.js did not load");
+  status("Loading model (about 10 MB)…");
+  try{await tf.setBackend("webgl")}catch{await tf.setBackend("cpu")}
+  await tf.ready();
+  const mj=await (await fetch("model/model.json")).json();
+  const parts=[];let got=0;
+  for(let i=1;i<=mj.weightsManifest[0].paths.length;i++){
+    const b64=(await (await fetch(`model/weights-${i}.json`)).json()).b64;
+    const bin=atob(b64),u=new Uint8Array(bin.length);for(let k=0;k<bin.length;k++)u[k]=bin.charCodeAt(k);
+    parts.push(u);got+=u.length;status(`Loading model… ${(got/1048576).toFixed(1)} MB`);
+  }
+  const all=new Uint8Array(got);let off=0;for(const u of parts){all.set(u,off);off+=u.length}
+  model=await tf.loadGraphModel(tf.io.fromMemory({modelTopology:mj.modelTopology,weightSpecs:mj.weightsManifest.flatMap(g=>g.weights),weightData:all.buffer}));
+  return model;
+}
+
+function nms(list,iou){
+  list.sort((a,b)=>b.c-a.c);const keep=[];
+  const area=b=>(b[2]-b[0])*(b[3]-b[1]);
+  for(const d of list){let ok=true;for(const k of keep){const ix=Math.max(0,Math.min(d.b[2],k.b[2])-Math.max(d.b[0],k.b[0])),iy=Math.max(0,Math.min(d.b[3],k.b[3])-Math.max(d.b[1],k.b[1]));const inter=ix*iy;if(inter/(area(d.b)+area(k.b)-inter)>iou){ok=false;break}}if(ok)keep.push(d)}
+  return keep;
+}
+const starts=(size)=>{if(size<=TILE)return[0];const p=[];for(let v=0;v<=size-TILE;v+=STRIDE)p.push(v);if(p[p.length-1]+TILE<size)p.push(size-TILE);return p};
+
+async function detect(){
+  if(busy||!img)return;busy=true;$("run").disabled=true;$("note").textContent="";
+  try{
+    const m=await getModel();
+    const W0=img.naturalWidth,H0=img.naturalHeight,scale=Math.min(1,REF_W/W0);
+    const W=Math.round(W0*scale),H=Math.round(H0*scale);
+    const off=document.createElement("canvas");off.width=Math.max(W,TILE);off.height=Math.max(H,TILE);
+    const oc=off.getContext("2d",{willReadFrequently:true});oc.fillStyle="#fff";oc.fillRect(0,0,off.width,off.height);oc.drawImage(img,0,0,W,H);
+    const xs=starts(off.width),ys=starts(off.height),total=xs.length*ys.length;let n=0;const t0=performance.now();
+    const per={};const input=new Float32Array(3*TILE*TILE);
+    for(const ty of ys)for(const tx of xs){
+      const px=oc.getImageData(tx,ty,TILE,TILE).data;
+      for(let i=0,j=0;i<TILE*TILE;i++,j+=4){const g=(px[j]*.299+px[j+1]*.587+px[j+2]*.114)/255;input[i*3]=g;input[i*3+1]=g;input[i*3+2]=g}
+      const t=tf.tensor4d(input,[1,TILE,TILE,3]);const o=m.execute(t);const a=await o.data();const N=o.shape[2],nc=o.shape[1]-4;t.dispose();o.dispose();
+      for(let k=0;k<N;k++){let best=0,bc=-1;for(let c=0;c<nc;c++){const v=a[(4+c)*N+k];if(v>best){best=v;bc=c}}
+        if(best<0.15)continue;const cx=a[k],cy=a[N+k],w=a[2*N+k],h=a[3*N+k];
+        (per[bc]??=[]).push({n:NAMES[bc],c:best,b:[(cx-w/2+tx)/scale,(cy-h/2+ty)/scale,(cx+w/2+tx)/scale,(cy+h/2+ty)/scale]})}
+      n++;status(`Detecting… tile ${n} of ${total}`);await new Promise(r=>setTimeout(r,0));
+    }
+    dets=Object.values(per).flatMap(l=>nms(l,.5));
+    status(`Detected live in ${((performance.now()-t0)/1000).toFixed(1)} s across ${total} tiles.`);table();
+  }catch(e){status("The detector could not run in this browser. Saved results are shown instead.");console.error(e)}
+  busy=false;$("run").disabled=false;
+}
+$("run").addEventListener("click",detect);
+$("pick").addEventListener("change",e=>showSample(+e.target.value));
+$("file").addEventListener("change",async e=>{const f=e.target.files[0];if(!f)return;
+  try{img=await loadImage(URL.createObjectURL(f));srcName=f.name;dets=[];table();detect()}catch{status("That file could not be opened as an image.")}});
+
+$("csv").addEventListener("click",async()=>{
+  const ds=dets.filter(d=>d.c>=conf());const by={};for(const d of ds)by[d.n]=(by[d.n]||0)+1;
+  const rows=[["category","item","quantity"]];for(const [cat,list] of Object.entries(CAT))for(const n of list)if(by[n])rows.push([cat,LABEL(n),by[n]]);
+  try{await navigator.clipboard.writeText(rows.map(r=>r.join(",")).join("\n"));status("Takeoff copied as CSV.")}catch{status("Copy was blocked by the browser.")}
+});
+
+(async()=>{
+  try{
+    saved=await (await fetch("results.json")).json();
+    $("pick").innerHTML=saved.samples.map((s,i)=>`<option value="${i}">Sample drawing ${i+1}</option>`).join("");
+    $("figs").innerHTML=saved.metrics.map(m=>`<div><b>${esc(m.v)}</b><span>${esc(m.k)}</span></div>`).join("");
+    await showSample(0);
+  }catch(e){status("Could not load the sample drawings.");console.error(e)}
+})();
+
+(async()=>{
+  if(!window.claude)return;let sample=null;try{sample=await claude.use("sample")}catch{}
+  if(!sample)return;const btn=$("ask");btn.hidden=false;
+  btn.addEventListener("click",async()=>{
+    const ds=dets.filter(d=>d.c>=conf());const by={};for(const d of ds){(by[d.n]??={q:0,lo:0}).q++;if(d.c<.7)by[d.n].lo++}
+    const items=Object.entries(by).map(([n,v])=>({item:LABEL(n),quantity:v.q,low_confidence:v.lo}));
+    btn.disabled=true;$("note").textContent="Writing…";
+    try{
+      const r=await sample("You are helping a piping estimator. Below is an automatic symbol takeoff from one P&ID drawing: counts by symbol type, with how many detections had low confidence. Write a short takeoff note in plain text (no markdown): two sentences of overview, then the items an estimator should double-check and why, then what the drawing alone cannot tell them (sizes, pressure ratings, materials, line numbers). Never invent quantities. Under 160 words.\n\n"+JSON.stringify(items),{modelTier:"quick",onText:({text})=>{$("note").textContent=text}});
+      $("note").textContent=r.text;
+    }catch(e){$("note").textContent=e&&e.code==="rate_limited"?"Claude is busy; try again in a minute.":"Claude could not write a note here.";if(e&&e.code==="not_granted")btn.hidden=true}
+    btn.disabled=false;
+  });
+})();
+}
+</script>
+</body>
+</html>

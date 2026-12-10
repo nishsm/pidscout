@@ -1,0 +1,1 @@
+Held-out Digitize-PID validation drawings (not used in training): 173, 58, 134
